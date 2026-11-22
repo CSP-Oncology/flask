@@ -239,6 +239,9 @@ def initUsers():
         for name, uid, role, password in app.config['MEMBERS']:
             password = password or os.environ.get(name.split()[0].upper() + '_PASSWORD') or app.config['DEFAULT_PASSWORD']
             seeds.append((name, uid, role, password, None))
+        # <UID>_PASSWORD in .env (e.g. TOBY_PASSWORD) wins, same as the XRCare backend
+        seeds = [(name, uid, role, os.environ.get(uid.upper() + '_PASSWORD') or password, email)
+                 for name, uid, role, password, email in seeds]
 
         for name, uid, role, password, email in seeds:
             user = User.query.filter_by(_uid=uid).first()

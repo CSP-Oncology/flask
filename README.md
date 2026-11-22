@@ -43,7 +43,7 @@ python main.py      # creates instance/volumes/user_management.db and starts the
 | Grace Hopper | `hop` | Admin |
 | John Mortensen | `jm1021` | Admin |
 
-Starting passwords come from `.env`: `ADMIN_PASSWORD` for the admin, the Open Coding Society keys (`TEACHER_PASSWORD` for niko, `USER_PASSWORD` for hop, `MY_PASSWORD` for jm1021) and `<FIRSTNAME>_PASSWORD` for anyone else in `MEMBERS` (e.g. `ANIKA_PASSWORD`), falling back to `DEFAULT_PASSWORD`. The OCS sample `.env` works as is. Anyone can change their password, email, and phone number from their profile page.
+Starting passwords come from `.env`: `ADMIN_PASSWORD` for the admin, the Open Coding Society keys (`TEACHER_PASSWORD` for niko, `USER_PASSWORD` for hop, `MY_PASSWORD` for jm1021) and `<FIRSTNAME>_PASSWORD` for anyone else in `MEMBERS` (e.g. `ANIKA_PASSWORD`), falling back to `DEFAULT_PASSWORD`. A `<USERNAME>_PASSWORD` key (e.g. `TOBY_PASSWORD`, as in XRCare) overrides all of these. The OCS sample `.env` works as is. Anyone can change their password, email, and phone number from their profile page.
 
 Example `.env` (create it with `nano .env` or `vim .env`):
 ```
