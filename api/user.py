@@ -6,6 +6,7 @@ from flask import Blueprint, request, current_app, g, jsonify
 from flask_restful import Api, Resource
 
 from api.jwt_authorize import token_required
+from __init__ import db
 from model.user import User, clean_preferences
 
 
@@ -108,6 +109,23 @@ class UserAPI:
             user.delete()
             return {"message": f"Deleted user {user.uid}"}
 
+    class _Role(Resource):  # Admin only: make an account a User or an Admin (Members page)
+        @token_required("Admin")
+        def put(self):
+            """ {uid, role}: role is "User" or "Admin" """
+            body = request.get_json(silent=True) or {}
+            role = body.get('role')
+            if role not in ('User', 'Admin'):
+                return {"message": "Role must be User or Admin"}, 400
+            user = User.query.filter_by(_uid=(body.get('uid') or '').strip().lower()).first()
+            if user is None:
+                return {"message": "User not found"}, 404
+            if user.id == g.current_user.id and role != 'Admin':
+                return {"message": "You can't remove your own admin role"}, 400
+            user._role = role
+            db.session.commit()
+            return jsonify(user.read())
+
     class _Security(Resource):  # Login and logout
         def post(self):
             """ Log in with username (or email) and password """
@@ -130,4 +148,5 @@ class UserAPI:
 
     api.add_resource(_ID, '/id')
     api.add_resource(_CRUD, '/user')
+    api.add_resource(_Role, '/user/role')
     api.add_resource(_Security, '/authenticate')

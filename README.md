@@ -33,14 +33,14 @@ python main.py      # creates instance/volumes/user_management.db and starts the
 - `Dockerfile`, `docker-compose.yml`: production server (gunicorn on port 8587)
 
 ### Accounts
-`initUsers()` creates the admin account when the API starts, plus anyone listed in `MEMBERS` in `__init__.py`. Existing users keep their password and profile; only their role is updated to match the list.
+`initUsers()` creates the admin account when the API starts, plus anyone listed in `MEMBERS` in `__init__.py`. Existing users keep their password, profile and role; the role in the list is only the starting one. Admins change roles on the Members page (`PUT /api/user/role`).
 
 | Name | Username | Role |
 | --- | --- | --- |
 | Sesh Admin | `admin` | Admin |
 | Thomas Edison | `toby` | Admin |
 | Nikola Tesla | `niko` | Admin |
-| Grace Hopper | `hop` | Admin |
+| Grace Hopper | `hop` | User |
 | John Mortensen | `jm1021` | Admin |
 
 Starting passwords come from `.env`: `ADMIN_PASSWORD` for the admin, the Open Coding Society keys (`TEACHER_PASSWORD` for niko, `USER_PASSWORD` for hop, `MY_PASSWORD` for jm1021) and `<FIRSTNAME>_PASSWORD` for anyone else in `MEMBERS` (e.g. `ANIKA_PASSWORD`), falling back to `DEFAULT_PASSWORD`. A `<USERNAME>_PASSWORD` key (e.g. `TOBY_PASSWORD`, as in XRCare) overrides all of these. The OCS sample `.env` works as is. Anyone can change their password, email, and phone number from their profile page.
@@ -52,7 +52,7 @@ ADMIN_PASSWORD=change-me
 DEFAULT_PASSWORD=change-me
 THOMAS_PASSWORD=change-me   # toby (Thomas Edison), admin
 TEACHER_PASSWORD=change-me  # niko (Nikola Tesla), admin
-USER_PASSWORD=change-me     # hop (Grace Hopper), admin
+USER_PASSWORD=change-me     # hop (Grace Hopper), user
 MY_PASSWORD=change-me       # jm1021 (John Mortensen), admin
 ```
 

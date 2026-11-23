@@ -224,8 +224,8 @@ class User(db.Model):
 def initUsers():
     """
     Create the database tables and the default users.
-    New users are created with their starting password; existing users keep their
-    password and profile, but get the role listed here.
+    New users are created with their starting password and role; existing users keep their
+    password, profile and role (admins change roles on the Members page).
     """
     with app.app_context():
         db.create_all()
@@ -247,6 +247,3 @@ def initUsers():
             user = User.query.filter_by(_uid=uid).first()
             if user is None:
                 User(name=name, uid=uid, email=email, password=password, role=role).create()
-            elif user.role != role:
-                user._role = role
-                db.session.commit()
