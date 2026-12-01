@@ -30,9 +30,9 @@ class SurveyResponse(db.Model):
         'accuracy': 'Keeping info accurate',
         'features': 'Top three features',
         'features_other': 'Other feature',
-        'why_three': 'Why those three',
-        'meme': 'Favorite meme',
-        'fav_color': 'Favorite color',
+        'motivation': 'Biggest motivation',
+        'passion': 'Passion and Sesh',
+        'for_sesh': 'For the Sesh team',
         'notes': 'Additional notes',
     }
     MAX_ANSWER_CHARS = 2000
