@@ -31,8 +31,7 @@ class SurveyResponse(db.Model):
         'features': 'Top three features',
         'features_other': 'Other feature',
         'motivation': 'Biggest motivation',
-        'passion': 'Passion and Sesh',
-        'for_sesh': 'For the Sesh team',
+        'passion': 'Passion',
         'notes': 'Additional notes',
     }
     MAX_ANSWER_CHARS = 2000
