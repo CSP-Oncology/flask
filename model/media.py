@@ -14,6 +14,7 @@ An admin's Approve or Hide is never undone by a later sync.
 import hashlib
 import html
 import json
+import os
 import re
 import threading
 import time
@@ -431,4 +432,24 @@ def initMedia():
             for name, kind in (('_content', 'TEXT'), ('_frame_url', 'VARCHAR(1024)')):
                 if name not in have:
                     conn.execute(text(f'ALTER TABLE media_items ADD COLUMN {name} {kind}'))
+        seed_media()
     sync_if_stale()
+
+
+def seed_media():
+    """
+    Add the curated coverage in media_seed.json (links admins added by hand, and papers found before)
+    when the database doesn't have them yet, so a new server shows them without waiting on a search.
+    Items already there keep whatever status an admin gave them.
+    """
+    path = os.path.join(os.path.dirname(__file__), 'media_seed.json')
+    if not os.path.exists(path):
+        return
+    with open(path, encoding='utf-8') as file:
+        seeds = json.load(file)
+    have = {source_id for (source_id,) in db.session.query(MediaItem._source_id).all()}
+    for seed in seeds:
+        if seed['source_id'] in have:
+            continue
+        db.session.add(MediaItem(**{f'_{key}': value for key, value in seed.items()}, _status='approved'))
+    db.session.commit()
