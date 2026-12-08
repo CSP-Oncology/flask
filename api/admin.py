@@ -4,11 +4,13 @@ Uses a signed Flask session cookie, separate from the frontend's JWT cookie, and
 """
 from functools import wraps
 
-from flask import Blueprint, render_template, request, redirect, url_for, session
+from flask import Blueprint, flash, render_template, request, redirect, url_for, session
 
 from model.contact import ContactMessage
 from model.survey import SurveyResponse
 from model.news import NewsArticle
+from model.media import KINDS, STATUSES, MediaItem, from_link, save, sync_media
+from __init__ import db
 from model.user import User
 
 
@@ -95,6 +97,40 @@ def news():
         row['active'] = article._active
         rows.append(row)
     return render_template('table.html', title='News (synced from Sesh)', columns=columns, rows=rows)
+
+
+@admin.route('/media/', methods=['GET', 'POST'])
+@admin_required
+def media():
+    # In the Media (model/media.py): approve or hide what the keyword searches found, add links by hand, search now.
+    # Forms post here; the session cookie is SameSite=Lax, so other sites can't post for an admin.
+    action = request.form.get('action')
+    if action == 'status':
+        item = db.session.get(MediaItem, request.form.get('id', type=int))
+        if item is not None and request.form.get('status') in STATUSES:
+            item._status = request.form['status']
+            db.session.commit()
+    elif action == 'add':
+        try:
+            item = save([from_link(request.form.get('url', ''), request.form.get('kind', ''), request.form.get('title', ''),
+                                   request.form.get('summary', ''), request.form.get('date', ''))], status='approved')[0]
+            flash(f'Added "{item._title}"', 'success')
+        except ValueError as error:
+            flash(str(error), 'danger')
+    elif action == 'sync':
+        status = sync_media()
+        flash(f"Searched every source: {status['found']} items found" +
+              (f"; {len(status['errors'])} searches failed ({'; '.join(status['errors'][:3])})" if status['errors'] else ''),
+              'warning' if status['errors'] else 'success')
+    if action:
+        return redirect(url_for('admin.media', show=request.args.get('show', 'pending')))
+
+    show = request.args.get('show', 'pending')
+    query = MediaItem.query if show == 'all' else MediaItem.query.filter_by(_status=show)
+    items = [item.read_admin() for item in query.order_by(MediaItem._published.desc(), MediaItem.id.desc()).all()]
+    counts = {status: MediaItem.query.filter_by(_status=status).count() for status in STATUSES}
+    return render_template('media.html', title='In the Media', items=items, show=show, counts=counts,
+                           kinds=KINDS, statuses=STATUSES)
 
 
 @admin.route('/contacts/')

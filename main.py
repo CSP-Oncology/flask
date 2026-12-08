@@ -16,9 +16,11 @@ from api.survey import survey_api
 from api.user import user_api
 from api.preferences import preferences_api
 from api.news import news_api
+from api.media import media_api
 from model.contact import initContacts
 from model.survey import initSurveys
 from model.news import initNews
+from model.media import initMedia
 from model.user import initUsers
 
 
@@ -29,6 +31,7 @@ app.register_blueprint(preferences_api)
 app.register_blueprint(contact_api)
 app.register_blueprint(survey_api)
 app.register_blueprint(news_api)
+app.register_blueprint(media_api)
 
 
 @app.route('/')
@@ -37,11 +40,12 @@ def index():
     return render_template('index.html')
 
 
-# Create the database, default users, contact messages and survey tables and Sesh's current news whenever the app starts (python main.py or gunicorn)
+# Create the database, default users, contact messages and survey tables, Sesh's current news and outside media coverage whenever the app starts (python main.py or gunicorn)
 initUsers()
 initContacts()
 initSurveys()
 initNews()
+initMedia()
 
 if __name__ == "__main__":
     print(f"Database: {app.config['SQLALCHEMY_DATABASE_URI']}")

@@ -84,6 +84,36 @@ app.config['NEWS_SITE_URL'] = (os.environ.get('NEWS_SITE_URL') or 'https://www.o
 app.config['NEWS_SOURCE_URL'] = app.config['NEWS_SITE_URL'] + '/news'
 app.config['NEWS_REFRESH_SECONDS'] = int(os.environ.get('NEWS_REFRESH_SECONDS') or 3600)  # 1 hour
 
+# In the Media: outside coverage (news articles, videos, papers, interviews), found by keyword (model/media.py).
+# Lists are '|'-separated in the environment, e.g. MEDIA_KEYWORDS='"Andrew Sinkoe"|"Oncology Sesh"'.
+def _env_list(name, default):
+    value = os.environ.get(name)
+    return [item.strip() for item in value.split('|') if item.strip()] if value else default
+
+# Searched on Google News (and YouTube when YOUTUBE_API_KEY is set); quotes mean the exact phrase
+app.config['MEDIA_KEYWORDS'] = _env_list('MEDIA_KEYWORDS', [
+    '"Andrew Sinkoe"', '"Oncology Sesh"', '"Matthew Creager"', '"Matt Creager"',
+    '"Sesh" liquid biopsy', '"Sesh" RELOAD cancer', '"Sesh" "Angel Conference"', '"Sesh" EvoNexus',
+])
+# A found item goes live by itself only when its title or description names one of these;
+# everything else waits on the admin Media page for Approve (a common word like "Sesh" matches a lot)
+# (Matt Creager isn't one: another founder with that name gets press, so his matches wait for an admin)
+app.config['MEDIA_TRUSTED_TERMS'] = _env_list('MEDIA_TRUSTED_TERMS', [
+    'Andrew Sinkoe', 'Oncology Sesh', 'oncologysesh',
+])
+# Research papers on PubMed by these authors (PubMed's own search syntax); these go live by themselves
+app.config['MEDIA_PUBMED_AUTHORS'] = _env_list('MEDIA_PUBMED_AUTHORS', ['Sinkoe A[Author]'])
+# People each item is tagged with (the News page filters by them): name -> patterns found in its title,
+# summary (a paper's author list, e.g. "Sinkoe AL") or the search that found it
+app.config['MEDIA_PEOPLE'] = {
+    'Andrew Sinkoe': [r'Andrew Sinkoe', r'\bSinkoe A'],
+    'Matt Creager': [r'Matt(?:hew)? Creager', r'\bCreager M'],
+    'Adam Lowe': [r'Adam Lowe'],
+}
+# Optional: a free YouTube Data API v3 key turns on video search (console.cloud.google.com)
+app.config['YOUTUBE_API_KEY'] = os.environ.get('YOUTUBE_API_KEY') or ''
+app.config['MEDIA_REFRESH_SECONDS'] = int(os.environ.get('MEDIA_REFRESH_SECONDS') or 1800)  # 30 minutes
+
 # Database settings - SQLite in instance/volumes/ (OCS layout)
 dbName = 'user_management'
 os.makedirs(os.path.join(app.instance_path, 'volumes'), exist_ok=True)
