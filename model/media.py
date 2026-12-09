@@ -1,22 +1,28 @@
 """ In the Media: outside coverage of Sesh and its people (news articles, videos, papers, interviews)
 
 Nothing here is scraped from social sites. sync_media() asks free, public search feeds for the
-keywords and people in __init__.py (MEDIA_KEYWORDS, MEDIA_PUBMED_AUTHORS) and upserts what they find:
+keywords and people in __init__.py (the MEDIA_ settings) and upserts what they find:
   - Google News RSS        articles and interviews, no key needed
   - PubMed (NCBI E-utils)  research papers, no key needed
-  - YouTube Data API v3    videos, only when YOUTUBE_API_KEY is set (it is free, with a daily quota)
+  - Crossref               conference abstracts and papers PubMed doesn't have, no key needed
+  - NIH RePORTER           federal grants to Sesh, no key needed
+  - Apple Podcasts search  podcast episodes, no key needed
+  - YouTube channel feeds  the newest videos of channels that cover San Diego startups, no key needed
+  - RSS feeds              posts of blogs and newsletters that cover Sesh, no key needed
+  - YouTube Data API v3    videos on any channel, only when YOUTUBE_API_KEY is set (it is free, with a daily quota)
 Admins can also add any link by hand (an interview, podcast, LinkedIn post...) on the admin Media page.
 
 Keyword searches catch unrelated stories too ("Sesh" is a common word), so a found item goes live by
-itself only when it names a trusted term (MEDIA_TRUSTED_TERMS); the rest wait as "pending" for an admin.
+itself only when it is clearly about Sesh (see trusted()); the rest wait as "pending" for an admin.
 An admin's Approve or Hide is never undone by a later sync.
+model/refresh.py runs the search when the server starts and then every MEDIA_REFRESH_SECONDS.
 """
 import hashlib
 import html
+import http.client
 import json
 import os
 import re
-import threading
 import time
 import urllib.error
 import urllib.parse
@@ -28,6 +34,7 @@ from email.utils import parsedate_to_datetime
 from sqlalchemy import inspect, text
 
 from __init__ import app, db
+from model.refresh import only_one, read_status, write_status
 
 
 KINDS = {
@@ -47,7 +54,7 @@ class MediaItem(db.Model):
 
     Attributes:
         id (Column): Primary key.
-        _source (Column): Where it came from: google_news, youtube, pubmed or manual.
+        _source (Column): Where it came from: google_news, youtube, pubmed, crossref, nih, podcast, feed or manual.
         _source_id (Column): Its id there (or a hash of its link), used to upsert on each sync.
         _kind (Column): article, interview, video, podcast, paper or post (KINDS).
         _title, _summary (Column): As the source gives them.
@@ -59,7 +66,7 @@ class MediaItem(db.Model):
         _content (Column): Longer text read on the page (a paper's abstract), else empty.
         _frame_url (Column): The original page when its site lets other sites show it in a frame, else empty.
         _published (Column): "YYYY-MM-DD", for ordering and display.
-        _keyword (Column): The search that found it.
+        _keyword (Column): The search that found it, and the people its full text names.
         _status (Column): approved (shown), pending (waits for an admin) or hidden.
     """
     __tablename__ = 'media_items'
@@ -85,8 +92,7 @@ class MediaItem(db.Model):
     def people(self):
         """ The people from MEDIA_PEOPLE this item is about """
         text = ' '.join([self._title or '', self._summary or '', self._keyword or ''])
-        return [name for name, patterns in app.config['MEDIA_PEOPLE'].items()
-                if any(re.search(pattern, text, re.IGNORECASE) for pattern in patterns)]
+        return _people(text)
 
     def read(self):
         return {
@@ -155,9 +161,39 @@ def _hash(text):
 
 
 def trusted(*texts):
-    """ True when any text names a trusted term, so the item can go live without an admin """
-    blob = ' '.join(t or '' for t in texts).lower()
-    return any(term.lower() in blob for term in app.config['MEDIA_TRUSTED_TERMS'])
+    """
+    True when the texts are clearly about Sesh, so the item can go live without an admin: they name a
+    trusted term, or a shared name ("Sesh", "Matt Creager") along with a word from Sesh's field
+    """
+    blob = ' '.join(t or '' for t in texts)
+    if any(term.lower() in blob.lower() for term in app.config['MEDIA_TRUSTED_TERMS']):
+        return True
+    return mentions(blob) and bool(re.search(app.config['MEDIA_CONTEXT'], blob, re.IGNORECASE))
+
+
+def mentions(text):
+    """ True when the text has one of the names, whoever it turns out to be (capital S: "sesh" is slang) """
+    return any(re.search(name, text or '') for name in [r'Andrew (?:L\.? )?Sinkoe', *app.config['MEDIA_SHARED_NAMES']])
+
+
+def _people(text):
+    """ The names in MEDIA_PEOPLE a text mentions """
+    return [name for name, patterns in app.config['MEDIA_PEOPLE'].items()
+            if any(re.search(pattern, text or '', re.IGNORECASE) for pattern in patterns)]
+
+
+def people_in(text):
+    """ Kept with an item's keyword, for names in the full text that its short summary leaves out """
+    names = _people(text)
+    return f"({', '.join(names)})" if names else ''
+
+
+def excerpt(text, length=220):
+    """ The part of a longer text that mentions Sesh or its people, from the start of that sentence """
+    sentences = re.split(r'(?<=[.!?])\s+', text or '')
+    start = next((i for i, sentence in enumerate(sentences) if mentions(sentence)), 0)
+    short = re.sub(r'^Read more\s*→\s*', '', ' '.join(sentences[start:]))  # a link left over from the post before
+    return short if len(short) <= length else short[:length].rsplit(' ', 1)[0].rstrip(',;:') + '…'
 
 
 def kind_of(title, default='article'):
@@ -301,6 +337,116 @@ def pubmed(author_query):
     return found
 
 
+def crossref(author):
+    """ Papers and conference abstracts by exactly this author; a shared name counts only with Sesh as the affiliation """
+    given, family = author.split(' ', 1)
+    rows = json.loads(_get('https://api.crossref.org/works?' + urllib.parse.urlencode(
+        {'query.author': author, 'rows': 40, 'select': 'DOI,title,author,published,container-title,abstract'})))
+    found = []
+    for paper in rows.get('message', {}).get('items', []):
+        title = _text((paper.get('title') or [''])[0])
+        authors = paper.get('author', [])
+        match = next((a for a in authors if a.get('family') == family and (a.get('given') or '').split(' ')[0] == given), None)
+        if not title or match is None:
+            continue
+        affiliations = ' '.join(a.get('name', '') for a in match.get('affiliation', []))
+        if not trusted(author) and not re.search(r'\bSesh\b', affiliations):
+            continue
+        names = [f"{a.get('family', '')} {''.join(g[0] for g in (a.get('given') or '').split())}".strip() for a in authors]
+        shown = ', '.join(names[:6]) + (', et al' if len(names) > 6 else '')
+        day = ((paper.get('published') or {}).get('date-parts') or [[]])[0]
+        found.append({
+            'source': 'crossref', 'source_id': f"doi-{paper['DOI'].lower()}", 'kind': 'paper',
+            'title': re.sub(r'^(?:Abstract )?\d+:?\s+', '', title).rstrip('.'), 'summary': f'{shown}.',
+            'publisher': _text((paper.get('container-title') or ['Conference abstract'])[0]),
+            'url': f"https://doi.org/{paper['DOI']}", 'image_url': '', 'embed_url': '',
+            'published': _day('-'.join(str(part) for part in day)),
+            'content': re.sub(r'^Abstract\s+', '', _text(paper.get('abstract'))), 'keyword': author, 'trusted': True,
+        })
+    return found
+
+
+def podcasts(term):
+    """ Podcast episodes clearly about Sesh; the rest are left out, since every Adam Lowe has been on a podcast """
+    results = json.loads(_get('https://itunes.apple.com/search?' + urllib.parse.urlencode(
+        {'term': term, 'media': 'podcast', 'entity': 'podcastEpisode', 'limit': 25}))).get('results', [])
+    found = []
+    for episode in results:
+        title, about = _text(episode.get('trackName')), _text(episode.get('description'))
+        url = _http_url(episode.get('trackViewUrl')).replace('&uo=4', '')
+        if not title or not url or not trusted(title, about):
+            continue
+        found.append({
+            'source': 'podcast', 'source_id': f"pod-{episode['trackId']}", 'kind': 'podcast', 'title': title,
+            'summary': excerpt(about), 'publisher': _text(episode.get('collectionName')), 'url': url,
+            'image_url': _http_url(episode.get('artworkUrl600')), 'embed_url': embed_for(url)[0],
+            'published': _day(episode.get('releaseDate')), 'keyword': f'podcast search {people_in(about)}'.strip(), 'trusted': True,
+        })
+    return found
+
+
+def youtube_channel(channel_id):
+    """ A channel's newest videos (its own feed, 15 at a time) that name Sesh or its people """
+    tags = {'a': 'http://www.w3.org/2005/Atom', 'yt': 'http://www.youtube.com/xml/schemas/2015', 'm': 'http://search.yahoo.com/mrss/'}
+    root = ET.fromstring(_get('https://www.youtube.com/feeds/videos.xml?' + urllib.parse.urlencode({'channel_id': channel_id})))
+    channel = _text(root.findtext('a:title', '', tags))
+    found = []
+    for video in root.findall('a:entry', tags):
+        video_id = video.findtext('yt:videoId', '', tags)
+        title, about = _text(video.findtext('a:title', '', tags)), _text(video.findtext('.//m:description', '', tags))
+        if not video_id or not mentions(f'{title} {about}'):
+            continue
+        found.append({
+            'source': 'youtube', 'source_id': f'yt-{video_id}', 'kind': 'video', 'title': title,
+            'summary': excerpt(about), 'publisher': channel, 'url': f'https://www.youtube.com/watch?v={video_id}',
+            'image_url': f'https://i.ytimg.com/vi/{video_id}/hqdefault.jpg', 'embed_url': youtube_embed(video_id),
+            'published': _day(video.findtext('a:published', '', tags)), 'keyword': f'channel: {channel} {people_in(about)}'.strip(),
+            'trusted': trusted(title, about),
+        })
+    return found
+
+
+def feed(address):
+    """ Posts in a blog's or newsletter's RSS feed that name Sesh or its people """
+    root = ET.fromstring(_get(address, 'application/rss+xml'))
+    publisher = re.sub(r'^Search Results for .* [–-] ', '', _text(root.findtext('channel/title')))
+    found = []
+    for post in root.iter('item'):
+        title, url = _text(post.findtext('title')), _http_url(post.findtext('link'))
+        body = _text(post.findtext('{http://purl.org/rss/1.0/modules/content/}encoded')) or _text(post.findtext('description'))
+        if not title or not url or not mentions(f'{title} {body}'):
+            continue
+        picture = post.find('enclosure')
+        picture = picture.get('url', '') if picture is not None and picture.get('type', '').startswith('image') else ''
+        found.append({
+            'source': 'feed', 'source_id': 'url-' + _hash(url), 'kind': kind_of(title), 'title': title,
+            'summary': excerpt(body), 'publisher': publisher, 'url': url, 'image_url': _http_url(picture) or _logo(url),
+            'embed_url': '', 'published': _day(post.findtext('pubDate')), 'keyword': f'blog feed {people_in(body)}'.strip(),
+            'trusted': trusted(title, body),
+        })
+    return found
+
+
+def nih_grants(name):
+    """ Federal grants to an organization, from NIH RePORTER """
+    request = urllib.request.Request('https://api.reporter.nih.gov/v2/projects/search', headers={'Content-Type': 'application/json'},
+                                     data=json.dumps({'criteria': {'org_names_exact_match': [name]}, 'limit': 50}).encode())
+    with urllib.request.urlopen(request, timeout=20) as response:
+        grants = json.load(response).get('results', [])
+    found = []
+    for grant in grants:
+        leaders = ', '.join(' '.join((p.get('full_name') or '').split()) for p in grant.get('principal_investigators') or [])
+        amount = f"${grant['award_amount']:,} " if grant.get('award_amount') else ''
+        found.append({
+            'source': 'nih', 'source_id': f"nih-{grant['appl_id']}", 'kind': 'paper', 'title': _text(grant.get('project_title')),
+            'summary': f"{amount}NIH grant to Sesh, led by {leaders}.", 'publisher': 'NIH RePORTER',
+            'url': f"https://reporter.nih.gov/project-details/{grant['appl_id']}", 'image_url': '', 'embed_url': '',
+            'published': _day(grant.get('award_notice_date')), 'content': _text(grant.get('abstract_text')),
+            'keyword': f'NIH grants: {name}', 'trusted': True,
+        })
+    return found
+
+
 def from_link(url, kind='', title='', summary='', published=''):
     """
     An item for a link an admin pastes: the page's own title, description and picture
@@ -353,17 +499,27 @@ def from_link(url, kind='', title='', summary='', published=''):
 def save(found, status=None):
     """
     Upsert found items. New ones are approved if trusted, else pending; an existing item keeps
-    the status an admin gave it (status= overrides, for links an admin adds). Returns the items.
+    the status an admin gave it (status= overrides, for links an admin adds), except that one still
+    pending goes live once it is trusted. The same story from a second source is left out, and a
+    link an admin added by hand isn't changed by a search. Returns the items.
     """
     items = []
+    known = {_same(item._title): item for item in MediaItem.query.filter(MediaItem._status != 'pending').all()}
     for data in found:
         item = MediaItem.query.filter_by(_source_id=data['source_id']).first()
+        twin = known.get(_same(data['title']))
+        if item is None and not status and twin is not None and twin._source != data['source']:
+            continue
+        if item is not None and item._source == 'manual' and data['source'] != 'manual':
+            continue
         if item is None:
             item = MediaItem(_source_id=data['source_id'][:128],
                              _status=status or ('approved' if data['trusted'] else 'pending'))
             db.session.add(item)
         elif status:
             item._status = status
+        elif item._status == 'pending' and data['trusted']:
+            item._status = 'approved'
         item._source = data['source']
         item._kind = data['kind']
         item._title = data['title'][:512]
@@ -375,55 +531,62 @@ def save(found, status=None):
         item._content = data.get('content') or ''
         item._frame_url = (data.get('frame_url') or '')[:1024]
         item._published = data['published'] or item._published
-        item._keyword = (item._keyword or data['keyword'])[:255]
+        item._keyword = (data['keyword'] if data['source'] == 'feed' else item._keyword or data['keyword'])[:255]
         item.updated_at = datetime.now(timezone.utc)
         items.append(item)
+        if item._status != 'pending':
+            known.setdefault(_same(item._title), item)
     db.session.commit()
     return items
 
 
-_sync_lock = threading.Lock()
-sync_status = {"last_synced": None, "last_attempt": 0.0, "last_youtube": 0.0, "errors": [], "found": 0}
+def _same(title):
+    """ A title without case or punctuation, to notice one story found in two places """
+    return re.sub(r'[\W_]+', '', title or '').lower()
+
+
+def sync_status():
+    """ How the last search went """
+    return read_status('media', {"last_synced": None, "last_youtube": 0.0, "errors": [], "found": 0})
+
+
 YOUTUBE_EVERY = 6 * 3600  # each YouTube search costs 100 of the free 10,000 daily units
 
 
 def sync_media():
     """ Search every source for every keyword and save what is new. One source failing doesn't stop the rest. """
-    if not _sync_lock.acquire(blocking=False):
-        return sync_status  # a sync is already running
-    try:
-        with app.app_context():
-            sync_status["last_attempt"] = time.time()
-            searches = [(google_news, k) for k in app.config['MEDIA_KEYWORDS']]
-            searches += [(pubmed, a) for a in app.config['MEDIA_PUBMED_AUTHORS']]
-            if app.config['YOUTUBE_API_KEY'] and time.time() - sync_status["last_youtube"] >= YOUTUBE_EVERY:
-                searches += [(youtube, k) for k in app.config['MEDIA_KEYWORDS']]
-                sync_status["last_youtube"] = time.time()
-            found, errors = {}, []
-            for search, term in searches:
-                try:
-                    for data in search(term):
-                        found.setdefault(data['source_id'], data)  # the first search to find it names its keyword
-                except (urllib.error.URLError, TimeoutError, ValueError, KeyError, ET.ParseError) as error:
-                    errors.append(f"{search.__name__} {term}: {error}")
-            save(found.values())
-            for error in errors:
-                app.logger.warning(f"Media sync: {error}")
-            sync_status.update(last_synced=datetime.now(timezone.utc).isoformat(), errors=errors, found=len(found))
-            return sync_status
-    finally:
-        _sync_lock.release()
-
-
-def sync_if_stale():
-    """ Called on reads: refresh in the background when older than MEDIA_REFRESH_SECONDS, so the read stays fast """
-    if time.time() - sync_status["last_attempt"] >= app.config['MEDIA_REFRESH_SECONDS'] and not _sync_lock.locked():
-        sync_status["last_attempt"] = time.time()
-        threading.Thread(target=sync_media, daemon=True).start()
+    with only_one('media', wait=False) as ours, app.app_context():
+        status = sync_status()
+        if not ours:
+            return status  # a sync is already running
+        searches = [(google_news, k) for k in app.config['MEDIA_KEYWORDS']]
+        searches += [(pubmed, a) for a in app.config['MEDIA_PUBMED_AUTHORS']]
+        searches += [(crossref, a) for a in app.config['MEDIA_CROSSREF_AUTHORS']]
+        searches += [(nih_grants, name) for name in app.config['MEDIA_NIH_ORGANIZATIONS']]
+        searches += [(podcasts, t) for t in app.config['MEDIA_PODCASTS']]
+        searches += [(youtube_channel, c) for c in app.config['MEDIA_YOUTUBE_CHANNELS']]
+        searches += [(feed, f) for f in app.config['MEDIA_FEEDS']]
+        if app.config['YOUTUBE_API_KEY'] and time.time() - status["last_youtube"] >= YOUTUBE_EVERY:
+            searches += [(youtube, k) for k in app.config['MEDIA_KEYWORDS']]
+            status["last_youtube"] = time.time()
+        found, errors = {}, []
+        for search, term in searches:
+            try:
+                for data in search(term):
+                    found.setdefault(data['source_id'], data)  # the first search to find it names its keyword
+            except (OSError, http.client.HTTPException, ValueError, KeyError, TypeError, ET.ParseError) as error:
+                errors.append(f"{search.__name__} {term}: {error}")
+            time.sleep(1)  # these are free services with rate limits
+        save(found.values())
+        for error in errors:
+            app.logger.warning(f"Media sync: {error}")
+        status.update(last_synced=datetime.now(timezone.utc).isoformat(), errors=errors, found=len(found))
+        write_status('media', status)
+        return status
 
 
 def initMedia():
-    """ Create the media table, then fill it in the background (startup doesn't wait on outside sites) """
+    """ Create the media table with the curated coverage; model/refresh.py searches for more """
     with app.app_context():
         db.create_all()
         # Media tables made before abstracts and page previews
@@ -432,24 +595,29 @@ def initMedia():
             for name, kind in (('_content', 'TEXT'), ('_frame_url', 'VARCHAR(1024)')):
                 if name not in have:
                     conn.execute(text(f'ALTER TABLE media_items ADD COLUMN {name} {kind}'))
-        seed_media()
-    sync_if_stale()
+        with only_one('seed'):  # several workers start at once
+            seed_media()
 
 
 def seed_media():
     """
     Add the curated coverage in media_seed.json (links admins added by hand, and papers found before)
     when the database doesn't have them yet, so a new server shows them without waiting on a search.
-    Items already there keep whatever status an admin gave them.
+    Items already there keep whatever status an admin gave them; a link or the people
+    corrected in the file are corrected here too.
     """
     path = os.path.join(os.path.dirname(__file__), 'media_seed.json')
     if not os.path.exists(path):
         return
     with open(path, encoding='utf-8') as file:
         seeds = json.load(file)
-    have = {source_id for (source_id,) in db.session.query(MediaItem._source_id).all()}
+    have = {item._source_id: item for item in MediaItem.query.all()}
     for seed in seeds:
-        if seed['source_id'] in have:
+        item = have.get(seed['source_id'])
+        if item is not None:
+            if seed['source'] in ('manual', 'youtube') and (item._url, item._keyword) != (seed['url'], seed['keyword']):
+                for key, value in seed.items():
+                    setattr(item, f'_{key}', value)
             continue
         db.session.add(MediaItem(**{f'_{key}': value for key, value in seed.items()}, _status='approved'))
     db.session.commit()

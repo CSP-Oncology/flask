@@ -84,7 +84,7 @@ app.config['NEWS_SITE_URL'] = (os.environ.get('NEWS_SITE_URL') or 'https://www.o
 app.config['NEWS_SOURCE_URL'] = app.config['NEWS_SITE_URL'] + '/news'
 app.config['NEWS_REFRESH_SECONDS'] = int(os.environ.get('NEWS_REFRESH_SECONDS') or 3600)  # 1 hour
 
-# In the Media: outside coverage (news articles, videos, papers, interviews), found by keyword (model/media.py).
+# In the Media: outside coverage (articles, videos, podcasts, papers, interviews), found by itself (model/media.py).
 # Lists are '|'-separated in the environment, e.g. MEDIA_KEYWORDS='"Andrew Sinkoe"|"Oncology Sesh"'.
 def _env_list(name, default):
     value = os.environ.get(name)
@@ -93,14 +93,41 @@ def _env_list(name, default):
 # Searched on Google News (and YouTube when YOUTUBE_API_KEY is set); quotes mean the exact phrase
 app.config['MEDIA_KEYWORDS'] = _env_list('MEDIA_KEYWORDS', [
     '"Andrew Sinkoe"', '"Oncology Sesh"', '"Matthew Creager"', '"Matt Creager"',
-    '"Sesh" liquid biopsy', '"Sesh" RELOAD cancer', '"Sesh" "Angel Conference"', '"Sesh" EvoNexus',
+    '"Sesh Incorporated"', '"Sesh" liquid biopsy', '"Adam Lowe" genomics', '"Adam Lowe" Sesh', '"Sesh" RELOAD cancer', '"Sesh" "Angel Conference"', '"Sesh" EvoNexus',
 ])
-# A found item goes live by itself only when its title or description names one of these;
-# everything else waits on the admin Media page for Approve (a common word like "Sesh" matches a lot)
-# (Matt Creager isn't one: another founder with that name gets press, so his matches wait for an admin)
+# A found item goes live by itself when its title or description names one of these...
 app.config['MEDIA_TRUSTED_TERMS'] = _env_list('MEDIA_TRUSTED_TERMS', [
-    'Andrew Sinkoe', 'Oncology Sesh', 'oncologysesh',
+    'Andrew Sinkoe', 'Oncology Sesh', 'oncologysesh', 'Sesh Incorporated',
 ])
+# ...or one of these shared names (there are other Matt Creagers and Adam Lowes, and "sesh" is slang)
+# together with one of the words below. Everything else waits on the admin Media page for Approve.
+app.config['MEDIA_SHARED_NAMES'] = [r'\bSesh\b', r'\bMatt(?:hew)? (?:J\.? )?Creager\b', r'\bAdam Lowe\b']
+app.config['MEDIA_CONTEXT'] = (r'liquid biops|blood test|blood-based|immuno-?oncology|precision oncology|cancer diagnostic|HLA LOH|'
+                               r'Angel Conference|\bSDAC\b|EvoNexus|Cool Compan|'
+                               # where Sesh's Adam Lowe worked before, which no other Adam Lowe did
+                               r'Personalis|Miroculus|Syndex Bio|Chrysalis Biomedical|Oxford Nanopore')
+# Podcast episodes, searched on Apple Podcasts (free, no key)
+app.config['MEDIA_PODCASTS'] = _env_list('MEDIA_PODCASTS', [
+    'Andrew Sinkoe', 'Sesh Incorporated', 'Matt Creager', 'Adam Lowe', 'Sesh liquid biopsy',
+])
+# YouTube channels that cover San Diego startups: their newest videos are checked for Sesh (free, no key)
+app.config['MEDIA_YOUTUBE_CHANNELS'] = _env_list('MEDIA_YOUTUBE_CHANNELS', [
+    'UCVafJXoyGuyKUpOBdc8QeLQ',  # Connect San Diego
+    'UCW0ndoeCCullvxfflZ7WK9Q',  # SDSU ZahnCenter (San Diego Angel Conference)
+    'UC9lIGIyAN6D2MJo5ZzWgBHQ',  # SDSU Lavin Entrepreneurship Center
+    'UCSbxGMiqwtJXF2B0dHQjBUg',  # Rising Tide Partners (Tacos and Tech)
+    'UCQ9mU4gKeavSZZiZP1QNDXg',  # The Brink SBDC
+])
+# Blogs and newsletters whose posts are checked for Sesh (RSS)
+app.config['MEDIA_FEEDS'] = _env_list('MEDIA_FEEDS', [
+    'https://evonexus.org/?s=Sesh&feed=rss2&post_type=post',
+    'https://risingtidepartners.substack.com/feed',
+    'https://blog.delmar.org/feed',
+])
+# Federal grants, from NIH RePORTER
+app.config['MEDIA_NIH_ORGANIZATIONS'] = _env_list('MEDIA_NIH_ORGANIZATIONS', ['SESH INCORPORATED'])
+# Conference abstracts and papers outside PubMed, searched on Crossref by author
+app.config['MEDIA_CROSSREF_AUTHORS'] = _env_list('MEDIA_CROSSREF_AUTHORS', ['Andrew Sinkoe', 'Matthew Creager', 'Adam Lowe'])
 # Research papers on PubMed by these authors (PubMed's own search syntax); these go live by themselves
 app.config['MEDIA_PUBMED_AUTHORS'] = _env_list('MEDIA_PUBMED_AUTHORS', ['Sinkoe A[Author]'])
 # People each item is tagged with (the News page filters by them): name -> patterns found in its title,
@@ -110,7 +137,7 @@ app.config['MEDIA_PEOPLE'] = {
     'Matt Creager': [r'Matt(?:hew)? Creager', r'\bCreager M'],
     'Adam Lowe': [r'Adam Lowe'],
 }
-# Optional: a free YouTube Data API v3 key turns on video search (console.cloud.google.com)
+# Optional: a free YouTube Data API v3 key also searches all of YouTube by keyword (console.cloud.google.com)
 app.config['YOUTUBE_API_KEY'] = os.environ.get('YOUTUBE_API_KEY') or ''
 app.config['MEDIA_REFRESH_SECONDS'] = int(os.environ.get('MEDIA_REFRESH_SECONDS') or 1800)  # 30 minutes
 

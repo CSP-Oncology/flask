@@ -19,8 +19,9 @@ from api.news import news_api
 from api.media import media_api
 from model.contact import initContacts
 from model.survey import initSurveys
-from model.news import initNews
-from model.media import initMedia
+from model.news import initNews, sync_news
+from model.media import initMedia, sync_media
+from model.refresh import start_refresh
 from model.user import initUsers
 
 
@@ -40,12 +41,14 @@ def index():
     return render_template('index.html')
 
 
-# Create the database, default users, contact messages and survey tables, Sesh's current news and outside media coverage whenever the app starts (python main.py or gunicorn)
+# Create the database, default users, contact messages and survey, news and media tables whenever the app starts (python main.py or gunicorn)
 initUsers()
 initContacts()
 initSurveys()
 initNews()
 initMedia()
+# Then keep the news and media coverage up to date in the background: now, and on a timer
+start_refresh((sync_news, app.config['NEWS_REFRESH_SECONDS']), (sync_media, app.config['MEDIA_REFRESH_SECONDS']))
 
 if __name__ == "__main__":
     print(f"Database: {app.config['SQLALCHEMY_DATABASE_URI']}")

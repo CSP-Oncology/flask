@@ -4,13 +4,12 @@ News is not typed in by hand: sync_news() pulls the stories from Sesh's own News
 (oncologysesh.com/news) and upserts them here, so this site's news changes when Sesh posts.
 That site is a single-page app: its stories are a list of objects inside the app's JavaScript
 ({id, title, excerpt, content, date, author, category, image}), which is read from there.
+model/refresh.py runs it when the server starts and then every NEWS_REFRESH_SECONDS.
 If Sesh's site can't be reached, the last synced news stays.
 """
+import http.client
 import json
 import re
-import threading
-import time
-import urllib.error
 import urllib.parse
 import urllib.request
 from datetime import datetime, timezone
@@ -18,6 +17,7 @@ from datetime import datetime, timezone
 from sqlalchemy import inspect, text
 
 from __init__ import app, db
+from model.refresh import only_one, read_status, write_status
 
 
 MONTHS = {m: i for i, m in enumerate(
@@ -110,8 +110,9 @@ def sort_date(text):
 
 # ---- Sync from Sesh's News page ----
 
-_sync_lock = threading.Lock()
-sync_status = {"last_synced": None, "last_attempt": 0.0, "error": None, "count": 0}
+def sync_status():
+    """ How the last sync went """
+    return read_status('news', {"last_synced": None, "error": None, "count": 0})
 
 
 def _get(url):
@@ -189,16 +190,17 @@ def fetch_sesh_news():
 def sync_news():
     """
     Pull Sesh's news and upsert it. Stories no longer listed are marked inactive.
-    If Sesh's site can't be reached, the last synced news stays. Returns sync_status.
+    If Sesh's site can't be reached, the last synced news stays. Returns sync_status().
     """
-    with _sync_lock, app.app_context():
-        sync_status["last_attempt"] = time.time()
+    with only_one('news'), app.app_context():
+        status = sync_status()
         try:
             stories = fetch_sesh_news()
-        except (urllib.error.URLError, TimeoutError, ValueError, KeyError, TypeError) as error:
-            sync_status["error"] = f"Could not reach Sesh's News page: {error}"
-            app.logger.error(sync_status["error"])
-            return sync_status
+        except (OSError, http.client.HTTPException, ValueError, KeyError, TypeError) as error:
+            status["error"] = f"Could not read Sesh's News page: {error}"
+            app.logger.error(status["error"])
+            write_status('news', status)
+            return status
 
         seen = set()
         for position, story in enumerate(stories):
@@ -224,22 +226,16 @@ def sync_news():
                 article._active = False
         db.session.commit()
 
-        sync_status.update(last_synced=datetime.now(timezone.utc).isoformat(), error=None, count=len(stories))
-        return sync_status
-
-
-def sync_if_stale():
-    """ Re-sync when the last attempt is older than NEWS_REFRESH_SECONDS (called on news reads) """
-    if time.time() - sync_status["last_attempt"] >= app.config['NEWS_REFRESH_SECONDS'] and not _sync_lock.locked():
-        sync_news()
+        status.update(last_synced=datetime.now(timezone.utc).isoformat(), error=None, count=len(stories))
+        write_status('news', status)
+        return status
 
 
 def initNews():
-    """ Create the news table and load Sesh's current news """
+    """ Create the news table; model/refresh.py fills it """
     with app.app_context():
         db.create_all()
         # News tables made before stories linked to their own page
         if '_url' not in [c['name'] for c in inspect(db.engine).get_columns('news_articles')]:
             with db.engine.begin() as conn:
                 conn.execute(text('ALTER TABLE news_articles ADD COLUMN _url VARCHAR(512)'))
-    sync_news()

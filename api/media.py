@@ -10,7 +10,7 @@ from flask_restful import Api, Resource
 
 from __init__ import db
 from api.jwt_authorize import token_required
-from model.media import KINDS, STATUSES, MediaItem, from_link, save, sync_if_stale, sync_media, sync_status
+from model.media import KINDS, STATUSES, MediaItem, from_link, save, sync_media, sync_status
 
 
 media_api = Blueprint('media_api', __name__, url_prefix='/api/media')
@@ -24,7 +24,6 @@ def newest_first(query):
 class MediaAPI:
     class _List(Resource):
         def get(self):
-            sync_if_stale()
             query = MediaItem.query.filter_by(_status='approved')
             kind = request.args.get('kind', '')
             if kind:
@@ -39,7 +38,7 @@ class MediaAPI:
             if limit > 0:
                 query = query.limit(limit)
             return jsonify({"items": [item.read() for item in query.all()], "kinds": KINDS,
-                            "last_synced": sync_status["last_synced"]})
+                            "last_synced": sync_status()["last_synced"]})
 
         @token_required("Admin")
         def post(self):

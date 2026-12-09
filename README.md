@@ -24,7 +24,9 @@ python main.py      # creates instance/volumes/user_management.db and starts the
 - `api/jwt_authorize.py`: `@token_required` JWT cookie guard
 - `api/user.py`: REST API for sign up, log in/out, profile, admin user list
 - `model/contact.py`, `api/contact.py`: messages from the Sesh Contact form (admins read them on their profile page and at Data → Contact Messages)
-- `api/news.py`, `model/news.py`: Sesh's news, synced from oncologysesh.com/news (re-checked hourly, like the PRC calendar)
+- `api/news.py`, `model/news.py`: Sesh's news, synced from oncologysesh.com/news
+- `api/media.py`, `model/media.py`: In the Media, outside coverage found on Google News, PubMed, Crossref, NIH RePORTER, Apple Podcasts, YouTube channels and blog feeds (lists in `__init__.py`; `YOUTUBE_API_KEY` adds a search of all of YouTube); uncertain matches wait for an admin at Data → In the Media
+- `model/refresh.py`: re-checks the news hourly (`NEWS_REFRESH_SECONDS`) and the media every 30 minutes (`MEDIA_REFRESH_SECONDS`) in the background, whether or not anyone visits
 - `api/preferences.py`: Settings page preferences
 - `api/admin.py`: the backend's own admin pages (login, User Management and Contact Messages tables)
 - `templates/`: pages for those admin pages
@@ -75,6 +77,8 @@ Log in at `http://localhost:8587/login` with an admin account and open **Data �
 | GET | `/api/contact/topics` | Topics offered in the form |
 | GET | `/api/news` | Sesh's news, featured first (`?limit=N` for the newest N); synced from oncologysesh.com/news |
 | POST | `/api/news/sync` | Admin only: re-sync the news from Sesh's site now |
+| GET | `/api/media` | Approved outside coverage, newest first (`?kind=video`, `?limit=N`) |
+| POST | `/api/media/sync` | Admin only: search for new coverage now |
 | GET | `/api/person/get` | Current user (the Settings page's login check) |
 | GET | `/api/user/preferences` | Saved preferences in the OCS dashboard format, `{}` if none |
 | POST / PUT | `/api/user/preferences` | Save preferences `{backgroundColor, textColor, accentColor, selectionColor, fontFamily, fontSize, buttonStyle, language, ttsVoice, ttsRate, ttsPitch, ttsVolume, customThemes}` |
