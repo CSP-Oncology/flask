@@ -39,11 +39,12 @@ class NewsAPI:
     class _Sync(Resource):
         @token_required("Admin")
         def post(self):
-            """ Admin only: refresh the news from Sesh's site now """
+            """ Admin only: scrape Sesh's News page now. Run it twice: the second time new_saved_count is 0 """
             status = sync_news()
             if status["error"]:
                 return {"message": status["error"]}, 502
-            return {"message": f"Synced {status['count']} stories", **source_info()}
+            return {"message": f"Synced {status['count']} stories", "scraped_count": status["count"],
+                    "new_saved_count": status.get("added", 0), **source_info()}
 
     api.add_resource(_List, '')
     api.add_resource(_Sync, '/sync')

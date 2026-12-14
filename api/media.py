@@ -3,7 +3,7 @@
 GET  /api/media             approved items, newest first; ?kind=video (or article, paper...) and ?limit=N
 POST /api/media             Admin: add a link by hand {url, kind?, title?, summary?, date?}
 PUT  /api/media/<id>        Admin: {status: approved | pending | hidden}
-POST /api/media/sync        Admin: search every source now
+POST /api/media/sync        Admin: search every source now; says how many it found and how many were new
 """
 from flask import Blueprint, jsonify, request
 from flask_restful import Api, Resource
@@ -67,7 +67,8 @@ class MediaAPI:
         @token_required("Admin")
         def post(self):
             status = sync_media()
-            return {"message": f"Found {status['found']} items", "errors": status["errors"],
+            return {"message": f"Found {status['found']} items", "scraped_count": status["found"],
+                    "new_saved_count": status.get("added", 0), "errors": status["errors"],
                     "last_synced": status["last_synced"]}
 
     api.add_resource(_List, '')

@@ -10,7 +10,9 @@ keywords and people in __init__.py (the MEDIA_ settings) and upserts what they f
   - YouTube channel feeds  the newest videos of channels that cover San Diego startups, no key needed
   - RSS feeds              posts of blogs and newsletters that cover Sesh, no key needed
   - YouTube Data API v3    videos on any channel, only when YOUTUBE_API_KEY is set (it is free, with a daily quota)
-Admins can also add any link by hand (an interview, podcast, LinkedIn post...) on the admin Media page.
+Admins can also add any link by hand (an interview, podcast, LinkedIn post...) on the admin Media page;
+that page is scraped with requests + BeautifulSoup through scraper.py (robots.txt checked, polite delay)
+for its own title, summary and picture.
 
 Keyword searches catch unrelated stories too ("Sesh" is a common word), so a found item goes live by
 itself only when it is clearly about Sesh (see trusted()); the rest wait as "pending" for an admin.
@@ -35,6 +37,7 @@ from sqlalchemy import inspect, text
 
 from __init__ import app, db
 from model.refresh import only_one, read_status, write_status
+from scraper import fetch, fetch_soup, page_meta, page_picture
 
 
 KINDS = {
@@ -233,13 +236,12 @@ def embed_for(url):
 
 
 def _fetch_page(url):
-    """ (html, address after redirects, whether its site lets other sites show it in a frame) """
-    req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 (compatible; OncologySeshAPI/1.0)", "Accept": "text/html"})
-    with urllib.request.urlopen(req, timeout=20) as response:
-        headers = response.headers
-        ancestors = re.search(r'frame-ancestors([^;]*)', headers.get('Content-Security-Policy', ''), re.IGNORECASE)
-        framable = not headers.get('X-Frame-Options') and (not ancestors or '*' in ancestors.group(1).split())
-        return response.read().decode('utf-8', errors='replace'), response.geturl(), framable
+    """ (BeautifulSoup tree, address after redirects, whether its site lets other sites show it in a frame) """
+    soup, final_url, response = fetch_soup(url)
+    headers = response.headers
+    ancestors = re.search(r'frame-ancestors([^;]*)', headers.get('Content-Security-Policy', ''), re.IGNORECASE)
+    framable = not headers.get('X-Frame-Options') and (not ancestors or '*' in ancestors.group(1).split())
+    return soup, final_url, framable
 
 
 # ---- Sources: each returns a list of dicts in MediaItem's shape ----
@@ -465,20 +467,12 @@ def from_link(url, kind='', title='', summary='', published=''):
             info = json.loads(_get('https://www.youtube.com/oembed?' + urllib.parse.urlencode({'url': url, 'format': 'json'})))
             meta = {'title': info.get('title'), 'site_name': info.get('author_name'), 'image': info.get('thumbnail_url')}
         else:
-            page, final_url, framable = _fetch_page(url)
+            soup, final_url, framable = _fetch_page(url)
             if framable and not embed and final_url.startswith('https://'):
                 frame_url = final_url  # the page itself can be shown on the News page
-            for tag in re.findall(r'<meta\s[^>]*>', page, re.IGNORECASE):
-                name = re.search(r'(?:property|name)\s*=\s*["\']([^"\']+)', tag, re.IGNORECASE)
-                content = re.search(r'content\s*=\s*["\']([^"\']*)', tag, re.IGNORECASE)
-                if name and content:
-                    key = name.group(1).lower().split(':')[-1]
-                    meta.setdefault(key, html.unescape(content.group(1)))
-            if not meta.get('title'):
-                found = re.search(r'<title[^>]*>(.*?)</title>', page, re.IGNORECASE | re.DOTALL)
-                meta['title'] = _text(found.group(1)) if found else ''
-    except (urllib.error.URLError, TimeoutError, ValueError):
-        pass  # some sites (LinkedIn, Instagram) refuse; the admin's own title is used
+            meta = page_meta(soup)  # its og:title, og:description, og:image... parsed by BeautifulSoup
+    except (OSError, ValueError):
+        pass  # some sites (LinkedIn, Instagram) refuse, or robots.txt says no; the admin's own title is used
     title = (title or _text(meta.get('title'))).strip()
     if not title:
         raise ValueError("That page didn't give a title; type one in")
@@ -492,6 +486,79 @@ def from_link(url, kind='', title='', summary='', published=''):
         'published': _day(published) or _day(meta.get('published_time')) or datetime.now(timezone.utc).strftime('%Y-%m-%d'),
         'keyword': 'added by hand', 'trusted': True,
     }
+
+
+# ---- Pictures: every item's own picture, never a stock image or an outlet's logo ----
+# Searches mostly give an outlet's icon, or no picture at all. add_pictures() scrapes each item's own page
+# (scraper.py: robots.txt first, polite delay) for its picture; for a paper, the first figure of its open-access
+# copy on PubMed Central. A picture that several different stories share is a stock image (Connect's
+# "Press Release" banner) and is left out. Items with none keep the team portrait or designed tile (news.js).
+
+def _real_picture(url):
+    return bool(url) and 'google.com/s2/favicons' not in url
+
+
+def paper_figure(item):
+    """ Figure 1 of a paper's free full text on PubMed Central, found by its PubMed id or DOI; else '' """
+    pmid = re.search(r'pubmed\.ncbi\.nlm\.nih\.gov/(\d+)', item._url or '')
+    doi = re.search(r'doi\.org/(10\.\S+)', item._url or '')
+    if not pmid and not doi:
+        return ''
+    query = f'EXT_ID:{pmid.group(1)} AND SRC:MED' if pmid else f'DOI:"{doi.group(1)}"'
+    found = fetch('https://www.ebi.ac.uk/europepmc/webservices/rest/search?' + urllib.parse.urlencode(
+        {'query': query, 'format': 'json', 'resultType': 'lite'}), accept='application/json').json()
+    pmcid = next((r.get('pmcid') for r in found.get('resultList', {}).get('result', []) if r.get('pmcid')), '')
+    if not pmcid:
+        return ''  # not free to read, so no figure to show
+    soup, _, _ = fetch_soup(f'https://pmc.ncbi.nlm.nih.gov/articles/{pmcid}/')
+    for figure in soup.find_all('figure'):
+        for img in figure.find_all('img'):
+            src = img.get('src') or img.get('data-src') or ''
+            if '/pmc/blobs/' in src:
+                return src
+    return ''
+
+
+PICTURE_RETRY = 7 * 24 * 3600  # a page without a picture is looked at again a week later
+
+
+def add_pictures():
+    """ Give every item without a real picture its own one, if its page has one. Returns how many got one. """
+    status = read_status('pictures', {"tried": {}})
+    now = time.time()
+    items = [item for item in MediaItem.query.filter(MediaItem._status != 'hidden').all()
+             if not _real_picture(item._image_url) and not item._embed_url
+             and now - status["tried"].get(item._source_id, 0) > PICTURE_RETRY
+             and 'news.google.com' not in (item._url or '')]  # Google's links only redirect in a browser
+    found = {}
+    for item in items:
+        status["tried"][item._source_id] = now
+        try:
+            if item._kind == 'paper':
+                picture = paper_figure(item)
+            else:
+                soup, final_url, _ = fetch_soup(item._url)
+                picture = page_picture(soup, final_url)
+        except (OSError, ValueError, KeyError) as error:
+            app.logger.info(f"No picture for {item._url}: {error}")
+            continue
+        if picture:
+            found[item] = picture
+    # The same picture on different stories is the site's stock image, not theirs
+    taken = {}
+    for item in MediaItem.query.all():
+        if _real_picture(item._image_url):
+            taken.setdefault(item._image_url, set()).add(item._url)
+    for item, picture in found.items():
+        taken.setdefault(picture, set()).add(item._url)
+    added = 0
+    for item, picture in found.items():
+        if len(taken[picture]) == 1 and len(picture) <= 1024:
+            item._image_url = picture
+            added += 1
+    db.session.commit()
+    write_status('pictures', status)
+    return added
 
 
 # ---- Saving ----
@@ -516,6 +583,7 @@ def save(found, status=None):
             item = MediaItem(_source_id=data['source_id'][:128],
                              _status=status or ('approved' if data['trusted'] else 'pending'))
             db.session.add(item)
+            item.is_new = True  # not a column: lets sync_media() say how many were new
         elif status:
             item._status = status
         elif item._status == 'pending' and data['trusted']:
@@ -577,10 +645,11 @@ def sync_media():
             except (OSError, http.client.HTTPException, ValueError, KeyError, TypeError, ET.ParseError) as error:
                 errors.append(f"{search.__name__} {term}: {error}")
             time.sleep(1)  # these are free services with rate limits
-        save(found.values())
+        saved = save(found.values())  # no duplicates: one row per source id, and one story found twice is kept once
+        status["pictures"] = add_pictures()  # each new item's own picture, from its page
         for error in errors:
             app.logger.warning(f"Media sync: {error}")
-        status.update(last_synced=datetime.now(timezone.utc).isoformat(), errors=errors, found=len(found))
+        status.update(last_synced=datetime.now(timezone.utc).isoformat(), errors=errors, found=len(found), added=sum(getattr(item, 'is_new', False) for item in saved))
         write_status('media', status)
         return status
 

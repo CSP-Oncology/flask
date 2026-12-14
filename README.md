@@ -24,8 +24,9 @@ python main.py      # creates instance/volumes/user_management.db and starts the
 - `api/jwt_authorize.py`: `@token_required` JWT cookie guard
 - `api/user.py`: REST API for sign up, log in/out, profile, admin user list
 - `model/contact.py`, `api/contact.py`: messages from the Sesh Contact form (admins read them on their profile page and at Data → Contact Messages)
-- `api/news.py`, `model/news.py`: Sesh's news, synced from oncologysesh.com/news
-- `api/media.py`, `model/media.py`: In the Media, outside coverage found on Google News, PubMed, Crossref, NIH RePORTER, Apple Podcasts, YouTube channels and blog feeds (lists in `__init__.py`; `YOUTUBE_API_KEY` adds a search of all of YouTube); uncertain matches wait for an admin at Data → In the Media
+- `scraper.py`: the one place web pages are read, with `requests` + BeautifulSoup (the CSP Web Scraping lesson): checks each site's robots.txt first, sends an honest User-Agent, waits a second between requests to a site, times out, and keeps only http(s) links. Only public pages, no personal data; sites with an official feed or API are read through that instead
+- `api/news.py`, `model/news.py`: Sesh's news, scraped from oncologysesh.com/news. `POST /api/news/sync` (admin) scrapes now and returns `scraped_count` and `new_saved_count`; run it twice and the second `new_saved_count` is 0, as a story already saved is updated, never duplicated
+- `api/media.py`, `model/media.py`: In the Media, outside coverage found on Google News, PubMed, Crossref, NIH RePORTER, Apple Podcasts, YouTube channels and blog feeds (lists in `__init__.py`; `YOUTUBE_API_KEY` adds a search of all of YouTube); uncertain matches wait for an admin at Data → In the Media. After each search, `add_pictures()` scrapes each item's own page for its own picture (`og:image`, or the first large photo in the article; for a paper, Figure 1 of its free copy on PubMed Central), skipping logos, icons and stock images that several stories share
 - `model/refresh.py`: re-checks the news hourly (`NEWS_REFRESH_SECONDS`) and the media every 30 minutes (`MEDIA_REFRESH_SECONDS`) in the background, whether or not anyone visits
 - `api/preferences.py`: Settings page preferences
 - `api/admin.py`: the backend's own admin pages (login, User Management and Contact Messages tables)
@@ -33,6 +34,7 @@ python main.py      # creates instance/volumes/user_management.db and starts the
 - `.env`: secret key and passwords (not committed)
 - `instance/volumes/user_management.db`: SQLite database (users and contact messages; created on first run, not committed)
 - `Dockerfile`, `docker-compose.yml`: production server (gunicorn on port 8587)
+- `LICENSE.txt`: MIT, as in the Open Coding Society Flask template this started from
 
 ### Accounts
 `initUsers()` creates the admin account when the API starts, plus anyone listed in `MEMBERS` in `__init__.py`. Existing users keep their password, profile and role; the role in the list is only the starting one. Admins change roles on the Members page (`PUT /api/user/role`).

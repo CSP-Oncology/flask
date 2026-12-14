@@ -7,3 +7,5 @@ python-dotenv
 werkzeug
 gunicorn
 tzdata
+requests
+beautifulsoup4

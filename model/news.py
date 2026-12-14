@@ -4,20 +4,23 @@ News is not typed in by hand: sync_news() pulls the stories from Sesh's own News
 (oncologysesh.com/news) and upserts them here, so this site's news changes when Sesh posts.
 That site is a single-page app: its stories are a list of objects inside the app's JavaScript
 ({id, title, excerpt, content, date, author, category, image}), which is read from there.
-model/refresh.py runs it when the server starts and then every NEWS_REFRESH_SECONDS.
+The page is read with requests + BeautifulSoup through scraper.py, which checks Sesh's robots.txt,
+names us in the User-Agent and waits between requests (the CSP Web Scraping lesson).
+model/refresh.py runs it when the server starts and then every NEWS_REFRESH_SECONDS;
+POST /api/news/sync runs it now and says how many stories it scraped and how many were new.
 If Sesh's site can't be reached, the last synced news stays.
 """
 import http.client
 import json
 import re
 import urllib.parse
-import urllib.request
 from datetime import datetime, timezone
 
 from sqlalchemy import inspect, text
 
 from __init__ import app, db
 from model.refresh import only_one, read_status, write_status
+from scraper import fetch, fetch_soup, script_sources
 
 
 MONTHS = {m: i for i, m in enumerate(
@@ -112,13 +115,7 @@ def sort_date(text):
 
 def sync_status():
     """ How the last sync went """
-    return read_status('news', {"last_synced": None, "error": None, "count": 0})
-
-
-def _get(url):
-    req = urllib.request.Request(url, headers={"User-Agent": "OncologySeshAPI/1.0"})
-    with urllib.request.urlopen(req, timeout=30) as response:
-        return response.read().decode('utf-8', errors='replace')
+    return read_status('news', {"last_synced": None, "error": None, "count": 0, "added": 0})
 
 
 def _flat_objects(source):
@@ -148,13 +145,14 @@ def _flat_objects(source):
 def fetch_sesh_news():
     """ The stories on Sesh's News page, in the order Sesh lists them (the first is featured) """
     site = app.config['NEWS_SITE_URL']
-    page = _get(f'{site}/news')
-    scripts = re.findall(r'<script[^>]+src="([^"]+\.js)"', page)
+    # Step 1-2: request the page and parse it with BeautifulSoup; its stories are in its <script src> files
+    soup, page_url, _ = fetch_soup(f'{site}/news')
+    scripts = [src for src in script_sources(soup, page_url) if urllib.parse.urlparse(src).netloc == urllib.parse.urlparse(site).netloc]
     if not scripts:
         raise ValueError("no app script on Sesh's News page")
     stories, seen = [], set()
     for script in scripts:
-        source = _get(urllib.parse.urljoin(site + '/', script))
+        source = fetch(script, accept='*/*').text
         # Stories with their own page are routes like path:"/news/evonexus-announcement"
         pages = re.findall(r'path\s*:\s*"(/news/[\w-]+)"', source)
         for obj in _flat_objects(source):
@@ -202,13 +200,15 @@ def sync_news():
             write_status('news', status)
             return status
 
-        seen = set()
+        seen, added = set(), 0
         for position, story in enumerate(stories):
             seen.add(story['id'])
+            # No duplicates: a story already saved (same id on Sesh's site) is updated, not added again
             article = NewsArticle.query.filter_by(_source_id=story['id']).first()
             if article is None:
                 article = NewsArticle(_source_id=story['id'])
                 db.session.add(article)
+                added += 1
             article._title = story['title'][:255]
             article._excerpt = story['excerpt']
             article._content = story['content']
@@ -226,7 +226,7 @@ def sync_news():
                 article._active = False
         db.session.commit()
 
-        status.update(last_synced=datetime.now(timezone.utc).isoformat(), error=None, count=len(stories))
+        status.update(last_synced=datetime.now(timezone.utc).isoformat(), error=None, count=len(stories), added=added)
         write_status('news', status)
         return status
 
