@@ -169,8 +169,9 @@ def trusted(*texts):
     trusted term, or a shared name ("Sesh", "Matt Creager") along with a word from Sesh's field
     """
     blob = ' '.join(t or '' for t in texts)
-    if any(term.lower() in blob.lower() for term in app.config['MEDIA_TRUSTED_TERMS']):
-        return True
+    for term in app.config['MEDIA_TRUSTED_TERMS']:    # Names only Sesh uses
+        if term.lower() in blob.lower():
+            return True
     return mentions(blob) and bool(re.search(app.config['MEDIA_CONTEXT'], blob, re.IGNORECASE))
 
 
