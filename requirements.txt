@@ -9,3 +9,4 @@ gunicorn
 tzdata
 requests
 beautifulsoup4
+vaderSentiment
