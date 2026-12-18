@@ -13,8 +13,9 @@ api = Api(survey_api)
 # Created once when the server starts, then reused for every response
 analyzer = SentimentIntensityAnalyzer()
 
-# The free-text questions worth scoring (names match the form fields)
-TEXT_FIELDS = ["easier_changes", "accuracy", "motivation", "passion", "notes"]
+# Dropdown and checkbox questions are not sentences, so they are never scored.
+# Every other question in SurveyResponse.QUESTIONS (the text boxes) is.
+CHOICE_FIELDS = {"fit_goals", "easy_fun", "enjoy", "features", "features_other"}
 
 
 def label_sentiment(text):
@@ -36,10 +37,12 @@ def add_sentiment(data):
     answers = data.get("answers")
     if not isinstance(answers, dict):
         answers = data
+    # Use the same keys the admin page shows, so the two always line up
     data["sentiment"] = {
-        field: label_sentiment(answers[field])
-        for field in TEXT_FIELDS
-        if isinstance(answers.get(field), str) and answers[field].strip()
+        key: label_sentiment(answers[key])
+        for key in SurveyResponse.QUESTIONS
+        if key not in CHOICE_FIELDS
+        and isinstance(answers.get(key), str) and answers[key].strip()
     }
     return data
 
